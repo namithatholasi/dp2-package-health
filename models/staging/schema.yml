@@ -1,0 +1,135 @@
+version: 2
+
+sources:
+  - name: raw
+    description: "Raw tables loaded by Task 2 (Python) from the landed GitHub JSON. One row per record."
+    schema: main
+    tables:
+      - name: raw_commits
+        description: "One row per commit; id = sha."
+      - name: raw_pull_requests
+        description: "One row per pull request; id = PR number."
+      - name: raw_pr_reviews
+        description: "One row per PR review; id = review id."
+      - name: raw_releases
+        description: "One row per release; id = release id."
+
+# Bot rule (all staging models): is_bot = user.type = 'Bot' OR user.login LIKE '%[bot]'.
+# Applied to the commit author, PR author, and reviewer. A null login (unlinked commit
+# email or deleted account) is not a bot.
+models:
+  - name: stg_commits
+    description: "Typed, deduplicated commits (latest fetch per repo + sha)."
+    columns:
+      - name: repo
+        description: "owner/name"
+        data_tests: [not_null]
+      - name: sha
+        description: "Commit SHA (natural key within a repo)."
+        data_tests: [not_null]
+      - name: commit_key
+        description: "repo@sha, the primary key."
+        data_tests: [unique, not_null]
+      - name: author_login
+        description: "GitHub login of the commit author; null when the email isn't linked to an account."
+      - name: is_bot
+        description: "True when author.type = 'Bot' or author.login ends in '[bot]'; false when author is null."
+      - name: committed_at
+        description: "commit.author.date (UTC)."
+        data_tests: [not_null]
+      - name: fetched_at
+        description: "When the landing file was fetched."
+
+  - name: stg_pull_requests
+    description: "Typed, deduplicated pull requests (latest fetch per repo + number)."
+    columns:
+      - name: repo
+        description: "owner/name"
+        data_tests: [not_null]
+      - name: number
+        description: "PR number (natural key within a repo)."
+        data_tests: [not_null]
+      - name: pr_key
+        description: "repo#number, the primary key."
+        data_tests: [unique, not_null]
+      - name: author_login
+        description: "user.login of the PR author."
+      - name: is_bot
+        description: "True when user.type = 'Bot' or user.login ends in '[bot]'."
+      - name: state
+        description: "open or closed."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['open', 'closed']
+      - name: created_at
+        description: "When the PR was opened (UTC)."
+        data_tests: [not_null]
+      - name: updated_at
+        description: "Last activity on the PR (UTC)."
+      - name: closed_at
+        description: "When the PR was closed, merged or not; null if open."
+      - name: merged_at
+        description: "When the PR was merged; null unless merged."
+      - name: fetched_at
+        description: "When the landing file was fetched."
+
+  - name: stg_pr_reviews
+    description: "Typed, deduplicated submitted reviews. PENDING reviews are dropped (no submitted_at)."
+    columns:
+      - name: repo
+        description: "owner/name"
+        data_tests: [not_null]
+      - name: id
+        description: "Review id (natural key)."
+        data_tests: [not_null]
+      - name: review_key
+        description: "repo/id, the primary key."
+        data_tests: [unique, not_null]
+      - name: pr_number
+        description: "PR number parsed from the trailing digits of pull_request_url."
+        data_tests: [not_null]
+      - name: pr_key
+        description: "repo#pr_number; must match a pull request."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_pull_requests')
+                field: pr_key
+      - name: reviewer_login
+        description: "user.login of the reviewer."
+      - name: is_bot
+        description: "True when the reviewer's user.type = 'Bot' or login ends in '[bot]'."
+      - name: state
+        description: "Review state."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED']
+      - name: submitted_at
+        description: "When the review was submitted (UTC)."
+        data_tests: [not_null]
+      - name: fetched_at
+        description: "When the landing file was fetched."
+
+  - name: stg_releases
+    description: "Typed, deduplicated releases. Drafts are dropped."
+    columns:
+      - name: repo
+        description: "owner/name"
+        data_tests: [not_null]
+      - name: id
+        description: "Release id (natural key)."
+        data_tests: [not_null]
+      - name: release_key
+        description: "repo/id, the primary key."
+        data_tests: [unique, not_null]
+      - name: tag_name
+        description: "Git tag of the release."
+      - name: published_at
+        description: "When the release was published (UTC)."
+      - name: is_prerelease
+        description: "GitHub's prerelease flag."
+      - name: fetched_at
+        description: "When the landing file was fetched."

@@ -1,3 +1,22 @@
+# landed API data, database, logs, dbt build output
+data/
+*.duckdb
+*.duckdb.wal
+logs/
+*.log
+target/
+dbt_packages/
+.user.yml
+
+# Python / virtualenv
+.venv/
+venv/
+__pycache__/
+*.pyc
+.env
+
+# misc
+.DS_Store
 storage*
 github*
 CLAUDE.md
