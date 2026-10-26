@@ -285,6 +285,7 @@ Z-scores put hours, shares, and slopes on one scale. With only three repos, a z-
 | merge_rate | 0.874 | 0.797 | 0.698 |
 | median_hours_to_merge | 12.3 | 40.0 | 35.5 |
 | pct_open_stale | 0.224 | 0.179 | 0.323 |
+| open_backlog_trend_pct (% per month, last 12 months) | +11.78 | +3.48 | +3.81 |
 | commit_trend_pct (% per month) | −7.46 | −1.02 | −0.87 |
 | contributor_trend_pct (% per month) | +2.05 | +2.70 | +2.08 |
 | top5_author_share | 0.698 | 0.698 | 0.402 |
@@ -295,17 +296,19 @@ Z-scores put hours, shares, and slopes on one scale. With only three repos, a z-
 
 ```
  rank                      repo  score  Responsiveness  Throughput  Backlog  Activity trend  Contributor base  Release cadence
-    1          plotly/plotly.py  0.100          -0.650      -0.392    1.052           0.682             0.353            0.283
-    2 scikit-learn/scikit-learn  0.013           0.988      -0.894   -1.345           0.732             0.379           -0.198
-    3                 dask/dask -0.114          -0.338       1.286    0.293          -1.414            -0.732           -0.085
+    1 scikit-learn/scikit-learn  0.164           0.988      -0.894   -0.341           0.732             0.379           -0.198
+    2          plotly/plotly.py  0.078          -0.650      -0.392    0.901           0.682             0.353            0.283
+    3                 dask/dask -0.242          -0.338       1.286   -0.560          -1.414            -0.732           -0.085
 ```
 
-The REST and GraphQL runs gave the same ranking, with scores within 0.002.
-
-**How close it is.** The three scores span only 0.21. No repo is unhealthy; each is strong in different places, and the order depends on the weights.
-- plotly.py beats scikit-learn by 0.09. Most of that gap comes from Backlog, where scikit-learn has the most stale open PRs.
-- Shifting 0.05 of weight from Backlog to Responsiveness would put scikit-learn first.
-- We kept Backlog at 0.15 because a stale-PR pile is a direct, size-free sign that maintainers can't keep up. That is the judgment call behind the result.
+**How close it is.** The three scores span about 0.4. No repo is unhealthy; each is strong in different places, and the order depends partly on the weights.
+- scikit-learn beats plotly.py by 0.09, mostly on Responsiveness.
+- Shifting 0.05 of weight from Responsiveness to Backlog would put plotly.py first. We kept Responsiveness highest because review is the first thing to break when a project loses maintainers.
+- **What adding the backlog trend changed:** before `open_backlog_trend_pct` was added, plotly.py ranked first and scikit-learn second.
+  - Backlog had only the stale-PR share, where scikit-learn is worst (32%).
+  - With the trend metric, scikit-learn's open pile turns out to be growing no faster than plotly.py's (about +3.8% vs +3.5% per month), while dask's grows about 12% per month.
+  - So scikit-learn's Backlog subscore rose from −1.35 to −0.34 and dask's fell from +0.29 to −0.56.
+  - The REST and GraphQL runs gave identical rankings before and after this change.
 
 ## Task 6 — Plots
 
@@ -317,10 +320,10 @@ All plots use the same color for each repo: scikit-learn orange, dask blue, plot
 A radar chart of the six dimension subscores (z-units, + is healthier, 0 = group average). The legend is ordered from healthiest to least healthy, with each repo's rank and score.
 
 **Interpretation.** Each repo has a clearly different shape, and no repo is best everywhere.
-- **plotly.py (#1, +0.10)** wins by being above average on four of the six dimensions: Backlog, Activity trend, Contributor base, and Release cadence. It has the fewest stale open PRs (18%), the fastest-growing contributor base (+2.7% per month), and regular releases. Its weak spot is Responsiveness: it has the slowest median first review (16 h) and the longest tail (p90 ≈ 29 days).
-- **scikit-learn (#2, +0.01)** has by far the best Responsiveness. 99% of its merged PRs carry an approving review, consistent with the project requiring reviews before merging, and 64% of PRs get a review within a week. It also has the least concentrated contributor base, with the top 5 authors writing only 40% of merged PRs. But it has the lowest merge rate (70%) and the largest stale backlog (32%), which is what you'd expect when far more contributions arrive than maintainers can review.
-- **dask (#3, −0.11)** has the best Throughput by a wide margin: median merge in 12 h and an 87% merge rate. It also releases most often (15.6 per year). It ranks last because of the steepest commit decline (−7.5% per month: a burst in early 2024 and near-zero commits and merges by August–September 2026) and a concentrated contributor base (top 5 = 70% of merged PRs).
-- The ranking hinges mainly on the trade-off between Backlog and Responsiveness, not on any single metric.
+- **scikit-learn (#1, +0.16)** wins on Responsiveness, its biggest spike on the chart. 99% of its merged PRs carry an approving review, consistent with the project requiring reviews before merging, and 64% of PRs get a review within a week. It is also above average on Activity trend and Contributor base, where the top 5 authors write only 40% of merged PRs. Its weak spots are Throughput (lowest merge rate, 70%) and Backlog (largest stale share, 32%). That's what you'd expect when far more contributions arrive than maintainers can merge, though its open pile is growing no faster than plotly.py's.
+- **plotly.py (#2, +0.08)** is the most even shape, above average on four of six dimensions. It has the best Backlog (fewest stale PRs at 18%, and the slowest-growing open pile), the fastest-growing contributor base (+2.7% per month), and regular releases. Its weak spot is Responsiveness: the slowest median first review (16 h) and the longest tail (p90 ≈ 29 days).
+- **dask (#3, −0.24)** has the best Throughput by a wide margin: median merge in 12 h and an 87% merge rate. It also releases most often (15.6 per year). It ranks last because of the steepest commit decline (−7.5% per month: a burst in early 2024 and near-zero commits and merges by August–September 2026), an open-PR backlog growing about 12% per month, and a concentrated contributor base (top 5 = 70% of merged PRs).
+- The top two are close and swap places depending on how Responsiveness is weighed against Backlog. dask stays last unless Throughput is weighted far above everything else, because its Activity, Backlog, and Contributor scores are all clearly negative.
 
 ### 2. Monthly trends — `plots/2_monthly_trends.png`
 ![Monthly trends](plots/2_monthly_trends.png)
@@ -333,6 +336,7 @@ Small multiples from `mart_repo_monthly`, one panel per metric and one line per 
   - plotly.py commits jump to about 250 a month in October–November 2024, and again to about 165 in March 2025.
   - scikit-learn has one large month in October 2025: about 260 PRs opened, about 200 merged, and about 200 commits.
 - **dask's decline is the clearest trend.** Commits fall from about 240 in January 2024 to about 25 a month through 2025, and to almost zero by August–September 2026. In those last months PRs merged also drop to about 1 and the merge ratio falls to about 0.15, even though PRs are still being opened (20–45 a month) and active authors rose to about 27. That pattern of contributions arriving but not being merged drives dask's last place on Activity trend.
+- **Open PRs at month end.** This panel shows the backlog of PRs created since 2024 that are still open. Every line climbs in early 2024, because the count starts from zero at the cutoff; that's why the backlog metric uses only the last 12 months. Over that last year dask's open pile grows fastest (about +12% per month, as merges stop), while scikit-learn's and plotly.py's grow far more slowly (about +3.5–3.8% per month).
 - **Size-free panels tell a different story from size.**
   - scikit-learn's median time to first review is the steadiest line, at about 10–20 h every month.
   - dask and plotly.py swing over three orders of magnitude, from under an hour to several hundred hours, and both drift upward in 2026.
