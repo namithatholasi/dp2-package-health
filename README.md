@@ -5,8 +5,6 @@
 
 The original assignment text is in [ASSIGNMENT.md](ASSIGNMENT.md); the submission checklist is in [CHECKLIST.md](CHECKLIST.md).
 
-> **TODO before submitting:** sections marked **📋 paste from your run** need log excerpts and numbers from a real run on your machine. Everything else describes the code as written.
-
 ---
 
 ## Setup and run
@@ -184,11 +182,49 @@ The incremental run made one commits page per repo (since the watermark minus a 
 - **Decision: keep them.** Long-lived PRs that finally merged, and burst weeks around releases or migrations, are real behavior, not data errors. Every scored metric is a median, share, or slope, which these few values cannot move much. Capping or dropping them would hide the slow review cycles a health score should notice.
 - **Descriptive statistics** (per repo, read from the marts): median and p90 time to first review and time to merge, commits per week, and releases per year.
 
-**📋 paste from your run** (`logs/task4_validate.log`): the "Time to merge: flagged PRs per repo" table, any flagged weeks, and the "Descriptive statistics" table.
+### Results (full run, from `logs/task4_validate.log`)
 
-```
-(paste here)
-```
+**Completeness: all checks passed.** Every record in the landed files is in its raw table, and every raw table matches its staging model, for all 4 endpoints × 3 repos. Every repo has commits in all 33 complete months.
+
+`dropped_by_rule` was 0 everywhere. GitHub doesn't show draft releases or other people's pending reviews to an outside token, so staging had nothing to drop.
+
+**Outliers in time to merge** (Q3 + 3 × IQR per repo):
+
+| Repo | Cutoff | PRs flagged | Longest |
+|---|---:|---:|---|
+| dask | 11.9 days | 73 | #10812 (215 days), #11118 (161 days), #12057 (134 days, a bot PR) |
+| plotly.py | 39.4 days | 57 | #5232 (492 days), then #5311, #5262, #5310 (all ≈ 426 days) |
+| scikit-learn | 31.7 days | 368 | #28464 (777 days), #29026 (694 days), #28760 (687 days) |
+
+- These are long-lived PRs that eventually merged. The plotly.py PRs that merged at almost the same age (≈ 426 days) look like a group merged together.
+- scikit-learn's 368 flags are about 7% of its 5,170 PRs. That long tail is why its p90 time to merge (840 h ≈ 35 days) is so far above its median (36 h).
+
+**Outliers in weekly commits:**
+
+| Repo | Week of | Commits | Bot commits | Cutoff |
+|---|---|---:|---:|---:|
+| dask | 2024-01-08 | 77 | 0 | 42 |
+| dask | 2024-01-15 | 75 | 0 | 42 |
+| dask | 2024-01-29 | 45 | 0 | 42 |
+| dask | 2024-03-04 | 43 | 1 | 42 |
+| plotly.py | 2024-10-21 | 98 | 0 | 89 |
+| scikit-learn | 2025-10-06 | 83 | 0 | 54 |
+
+None of these bursts came from bots, so they are real human activity, not automated commits.
+
+**Decision: keep everything.** The flagged PRs are real slow reviews, which is exactly what a health score should notice, and the bursts are real work.
+- Every scored metric is a median, share, or slope, so these values can't dominate.
+- One caveat for Task 5: dask's four burst weeks all fall in January–March 2024, at the very start of the window. That raises the left end of its commit trend line and makes `commit_trend_pct` more negative than the rest of the window alone would.
+
+**Descriptive statistics** (hours, read from `fct_pull_requests` and `mart_health_inputs`):
+
+| Repo | First review median | First review p90 | Merge median | Merge p90 | PRs in window | Commits/week | Releases/year |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| dask | 12.3 | 211.5 | 12.3 | 216.8 | 1,216 | 9.3 | 15.6 |
+| plotly.py | 16.1 | 701.3 | 40.0 | 1,130.4 | 670 | 19.1 | 10.3 |
+| scikit-learn | 12.9 | 272.7 | 35.5 | 839.8 | 5,170 | 22.7 | 5.3 |
+
+Every repo's p90 is about 17–44× its median, which is why the rubric asks for medians and percentiles rather than means.
 
 ## Task 5 — Health score and ranking
 
@@ -232,11 +268,39 @@ Z-scores put hours, shares, and slopes on one scale. With only three repos, a z-
 
 **Output.** A ranked table with rank, score, and every dimension subscore is printed and logged in `logs/task5_score.log`. It is written to DuckDB as `health_scores`; per-metric z-scores and raw values go to `health_metric_scores`.
 
-**📋 paste from your run** — the "HEALTH RANKING" table:
+### Results (from `logs/task5_score.log`)
+
+**Metric inputs:**
+
+| Metric | dask | plotly.py | scikit-learn |
+|---|---:|---:|---:|
+| median_hours_to_first_review | 12.3 | 16.1 | 12.9 |
+| pct_reviewed_within_7d | 0.565 | 0.553 | 0.642 |
+| pct_merged_with_approval | 0.762 | 0.919 | 0.988 |
+| merge_rate | 0.874 | 0.797 | 0.698 |
+| median_hours_to_merge | 12.3 | 40.0 | 35.5 |
+| pct_open_stale | 0.224 | 0.179 | 0.323 |
+| commit_trend_pct (% per month) | −7.46 | −1.02 | −0.87 |
+| contributor_trend_pct (% per month) | +2.05 | +2.70 | +2.08 |
+| top5_author_share | 0.698 | 0.698 | 0.402 |
+| releases_per_year | 15.6 | 10.3 | 5.3 |
+| release_gap_cv | 0.943 | 0.686 | 0.658 |
+
+**Ranking:**
 
 ```
-(paste here)
+ rank                      repo  score  Responsiveness  Throughput  Backlog  Activity trend  Contributor base  Release cadence
+    1          plotly/plotly.py  0.100          -0.650      -0.392    1.052           0.682             0.353            0.283
+    2 scikit-learn/scikit-learn  0.013           0.988      -0.894   -1.345           0.732             0.379           -0.198
+    3                 dask/dask -0.114          -0.338       1.286    0.293          -1.414            -0.732           -0.085
 ```
+
+The REST and GraphQL runs gave the same ranking, with scores within 0.002.
+
+**How close it is.** The three scores span only 0.21. No repo is unhealthy; each is strong in different places, and the order depends on the weights.
+- plotly.py beats scikit-learn by 0.09. Most of that gap comes from Backlog, where scikit-learn has the most stale open PRs.
+- Shifting 0.05 of weight from Backlog to Responsiveness would put scikit-learn first.
+- We kept Backlog at 0.15 because a stale-PR pile is a direct, size-free sign that maintainers can't keep up. That is the judgment call behind the result.
 
 ## Task 6 — Plots
 
@@ -247,14 +311,24 @@ All plots use the same color for each repo: scikit-learn orange, dask blue, plot
 
 A radar chart of the six dimension subscores (z-units, + is healthier, 0 = group average). The legend is ordered from healthiest to least healthy, with each repo's rank and score.
 
-**📋 Interpretation:** (after your real run: which dimensions drive the #1 repo's lead, where each repo is weakest, and whether the ranking hinges on one dimension or many)
+**Interpretation.** Each repo has a clearly different shape, and no repo is best everywhere.
+- **plotly.py (#1, +0.10)** wins by being above average on four of the six dimensions: Backlog, Activity trend, Contributor base, and Release cadence. It has the fewest stale open PRs (18%), the fastest-growing contributor base (+2.7% per month), and regular releases. Its weak spot is Responsiveness: it has the slowest median first review (16 h) and the longest tail (p90 ≈ 29 days).
+- **scikit-learn (#2, +0.01)** has by far the best Responsiveness. 99% of its merged PRs carry an approving review, consistent with the project requiring reviews before merging, and 64% of PRs get a review within a week. It also has the least concentrated contributor base, with the top 5 authors writing only 40% of merged PRs. But it has the lowest merge rate (70%) and the largest stale backlog (32%), which is what you'd expect when far more contributions arrive than maintainers can review.
+- **dask (#3, −0.11)** has the best Throughput by a wide margin: median merge in 12 h and an 87% merge rate. It also releases most often (15.6 per year). It ranks last because of the steepest commit decline (−7.5% per month, partly from its early-2024 burst) and a concentrated contributor base (top 5 = 70% of merged PRs).
+- The ranking hinges mainly on the trade-off between Backlog and Responsiveness, not on any single metric.
 
 ### 2. Monthly trends — `plots/2_monthly_trends.png`
 ![Monthly trends](plots/2_monthly_trends.png)
 
 Small multiples from `mart_repo_monthly`, one panel per metric and one line per repo, from January 2024 through the last complete month. The current partial month is left out so it doesn't look like a drop. Time to first review uses a log scale because it is heavily skewed.
 
-**📋 Interpretation:** (after your real run: volume differences in PRs/commits vs. the size-free panels, any trend up or down, any spikes)
+**Interpretation.** The volume panels show raw size, which is why none of them are scored.
+- scikit-learn dwarfs the others in PRs opened and in active PR authors: about 64 people a month, against about 11 for dask and about 8 for plotly.py.
+- Commits are closer: about 23 per week for scikit-learn, 19 for plotly.py, and 9 for dask.
+- The size-free panels (merge ratio and median time to first review) overlap far more. A project five times bigger doesn't review five times faster, which is why the score uses rates and medians.
+- dask's commit line starts high, with its January–March 2024 burst weeks, then settles lower. That is what drives its negative commit trend.
+- Active-author lines drift slightly upward for all three repos (about +2% per month), so none of these communities is shrinking.
+- Single-week spikes (plotly.py in late October 2024, scikit-learn in early October 2025) show up as one-month bumps. They don't change the overall trend.
 
 ### 3. Relationship plot — `plots/3_review_speed_vs_merge_ratio.png`
 ![Review speed vs merge ratio](plots/3_review_speed_vs_merge_ratio.png)
@@ -266,7 +340,12 @@ Each dot is one repo-month:
 - color = repo
 - X markers = each repo's whole-window values
 
-**📋 Interpretation:** (after your real run: does faster review go with a higher merge ratio, how much each repo varies month to month, whether busier months — bigger bubbles — are slower or faster)
+**Interpretation.** Faster first review does **not** by itself mean more PRs get merged.
+- The whole-window X markers show dask and scikit-learn with nearly the same review speed (median about 12–13 h). dask merges 87% of resolved PRs, while scikit-learn merges only 70%.
+- plotly.py reviews more slowly (about 16 h) yet merges more than scikit-learn (80%).
+- What separates the repos is what happens *after* review: scikit-learn's large, open community sends in many PRs it ends up closing without merging. dask's smaller group merges most of what it gets.
+- Month to month, each repo's dots spread widely, across more than an order of magnitude in review time, so a single month says little. That's why the score uses whole-window medians and shares.
+- scikit-learn's bubbles are consistently the largest (about 64 active authors a month), and it still keeps review times as low as the much smaller dask. That is a sign of a well-staffed review process.
 
 ---
 
