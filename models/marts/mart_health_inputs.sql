@@ -52,6 +52,19 @@ trends as (
     group by repo
 ),
 
+-- Backlog growth over the LAST 12 complete months. Earlier months are skipped because the
+-- backlog of in-window PRs starts near zero in Jan 2024 and fills up for a while, which
+-- would look like growth in every repo. Lower (shrinking backlog) is healthier.
+backlog_trend as (
+    select
+        repo,
+        100 * regr_slope(open_prs, month_index) / nullif(avg(open_prs), 0) as open_backlog_trend_pct
+    from {{ ref('mart_repo_monthly') }}
+    where not is_partial_month
+      and month >= (select max(month) from {{ ref('mart_repo_monthly') }} where not is_partial_month) - interval 11 month
+    group by repo
+),
+
 commit_rate as (
     select repo, count(*) / ((select window_days from run) / 7.0) as commits_per_week
     from {{ ref('stg_commits') }}
@@ -80,6 +93,7 @@ select
     p.merge_rate,
     p.median_hours_to_merge,
     p.pct_open_stale,
+    b.open_backlog_trend_pct,
     coalesce(r.releases_per_year, 0) as releases_per_year,
     r.release_gap_cv,
     k.top5_author_share
@@ -88,3 +102,4 @@ left join commit_rate     as c on p.repo = c.repo
 left join trends          as t on p.repo = t.repo
 left join release_metrics as r on p.repo = r.repo
 left join concentration   as k on p.repo = k.repo
+left join backlog_trend   as b on p.repo = b.repo

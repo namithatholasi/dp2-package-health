@@ -111,6 +111,8 @@ models:
         description: "Distinct non-bot PR authors who opened a PR this month."
       - name: releases
         description: "Published releases this month."
+      - name: open_prs
+        description: "PRs created since 2024-01-01 still open at the end of the month (created before month end, closed after it or not yet). For the partial run month this is the number open now."
       - name: is_partial_month
         description: "True for the run month, which is not complete."
     data_tests:
@@ -146,6 +148,8 @@ models:
         description: "Median hours from creation to merge for merged PRs. Lower = healthier."
       - name: pct_open_stale
         description: "Share of open PRs with no activity in 180+ days. Lower = healthier."
+      - name: open_backlog_trend_pct
+        description: "Slope of month-end open PRs over the last 12 complete months, as % of the repo's average open count. Lower (shrinking backlog) = healthier."
       - name: releases_per_year
         description: "Releases since 2024-01-01 / (days in window / 365.25). Higher = healthier."
       - name: release_gap_cv

@@ -67,6 +67,21 @@ commits as (
     group by 1, 2
 ),
 
+-- PRs (created since 2024-01-01) still open at the end of each month: created before the
+-- month ended, and not closed until after it (or still open now).
+open_at_month_end as (
+    select
+        s.repo,
+        s.month,
+        count(f.pr_key) as open_prs
+    from spine as s
+    left join {{ ref('fct_pull_requests') }} as f
+        on f.repo = s.repo
+       and f.created_at < (s.month + interval 1 month)::TIMESTAMPTZ
+       and (f.closed_at is null or f.closed_at >= (s.month + interval 1 month)::TIMESTAMPTZ)
+    group by s.repo, s.month
+),
+
 releases as (
     select
         repo,
@@ -91,6 +106,7 @@ select
     coalesce(k.commits, 0)                                         as commits,
     coalesce(o.active_contributors, 0)                             as active_contributors,
     coalesce(r.releases, 0)                                        as releases,
+    coalesce(b.open_prs, 0)                                        as open_prs,
     s.month = date_trunc('month', run.run_time)::DATE              as is_partial_month
 from spine as s
 cross join run
@@ -99,3 +115,4 @@ left join merged          as m on s.repo = m.repo and s.month = m.month
 left join closed_unmerged as c on s.repo = c.repo and s.month = c.month
 left join commits         as k on s.repo = k.repo and s.month = k.month
 left join releases        as r on s.repo = r.repo and s.month = r.month
+left join open_at_month_end as b on s.repo = b.repo and s.month = b.month

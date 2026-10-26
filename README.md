@@ -165,7 +165,7 @@ The incremental run made one commits page per repo (since the watermark minus a 
 - **Bot rule:** `is_bot = user.type = 'Bot' OR user.login LIKE '%[bot]'`. It is applied to the PR author, the reviewer, and the commit author. A commit whose email isn't linked to an account has a null author, and its `is_bot` is false.
 - **Facts:** `fct_pull_requests` (PRs created on or after 2024-01-01, with every flag and duration from the spec) and `fct_releases` (the gap to the previous release is computed before filtering to the window).
 - **Marts:**
-  - `mart_repo_monthly`: a month spine (`generate_series`) crossed with the repos, so quiet months show 0.
+  - `mart_repo_monthly`: a month spine (`generate_series`) crossed with the repos, so quiet months show 0. It also counts **`open_prs`**: how many PRs created since 2024-01-01 were still open at the end of each month (created before month end, and closed after it or not at all). This is the "number of PRs open at a time" backlog over the window.
   - `mart_health_inputs`: one row per repo, holding only rates, shares, medians, and slopes.
 - **Run time** is `max(fetched_at)` in `raw_pull_requests`, so rebuilding without new data gives identical results. dbt runs with `TimeZone = UTC`, so month boundaries match GitHub's UTC timestamps.
 - **Open PRs:** PRs still open at run time are kept and flagged `is_open`. `merged_at`, `closed_at`, `hours_to_merge`, and `hours_to_close` stay NULL; there are no fake close dates. DuckDB's `median()` ignores NULLs, so time-to-merge medians cover only PRs that actually merged. An open PR still counts toward time to first review if someone reviewed it. Open PRs never reviewed are NULL there too, but they count as **not** reviewed in `pct_reviewed_within_7d`, so slow review still hurts the score.
@@ -238,6 +238,7 @@ Every repo's p90 is about 17–44× its median, which is why the rubric asks for
 | Throughput | `merge_rate` | merged ÷ (merged + closed unmerged) | higher |
 | Throughput | `median_hours_to_merge` | Median hours from creation to merge (merged PRs only) | lower |
 | Backlog | `pct_open_stale` | Share of open PRs with no activity in 180+ days | lower |
+| Backlog | `open_backlog_trend_pct` | Slope of month-end open PRs (`mart_repo_monthly.open_prs`) over the **last 12 complete months**, as % of the repo's average open count | lower |
 | Activity trend | `commit_trend_pct` | Slope of monthly commits over complete months, as % of the repo's average month | higher |
 | Contributor base | `contributor_trend_pct` | Slope of monthly active (non-bot) PR authors, as % of the repo's average month | higher |
 | Contributor base | `top5_author_share` | Share of merged human PRs written by the 5 most prolific authors | lower |
@@ -246,7 +247,11 @@ Every repo's p90 is about 17–44× its median, which is why the rubric asks for
 
 **Size normalization.** No metric is a raw count. Every metric is a median, share, or ratio, or a slope divided by the repo's own average month. A slope in "commits per month" would reward scikit-learn just for being bigger; "% change per month" compares growth fairly. `commits_per_week` is reported in Task 4 but is **not** scored, because it measures volume.
 
-**Trend component.** `commit_trend_pct` and `contributor_trend_pct` are regression slopes over the full window, so they capture the direction of change, not only the current level.
+**Trend component.** Three metrics capture the direction of change, not only the current level:
+- `commit_trend_pct` and `contributor_trend_pct`: regression slopes over the full window.
+- `open_backlog_trend_pct`: whether the open-PR pile is growing or shrinking.
+
+The backlog trend uses only the last 12 complete months. Only PRs created since 2024 count, so every repo's open backlog starts near zero in January 2024 and fills up for months. Over the whole window that would look like growth everywhere, which is an artifact of the cutoff, not of health.
 
 **Scoring model.**
 1. Each metric is converted to a z-score across the three repos, and its sign is flipped when lower is healthier, so + always means healthier than the group average.
@@ -320,7 +325,7 @@ A radar chart of the six dimension subscores (z-units, + is healthier, 0 = group
 ### 2. Monthly trends — `plots/2_monthly_trends.png`
 ![Monthly trends](plots/2_monthly_trends.png)
 
-Small multiples from `mart_repo_monthly`, one panel per metric and one line per repo, from January 2024 through the last complete month. The current partial month is left out so it doesn't look like a drop. Time to first review uses a log scale because it is heavily skewed.
+Small multiples from `mart_repo_monthly`, one panel per metric and one line per repo, from January 2024 through the last complete month. The eight panels are PRs opened, PRs merged, merge ratio, time to first review, commits, active authors, **open PRs at month end**, and releases. The current partial month is left out so it doesn't look like a drop. Time to first review uses a log scale because it is heavily skewed.
 
 **Interpretation.**
 - **Volume panels (PRs opened, PRs merged, commits, active authors).** These show raw size, which is why none of them are scored. scikit-learn dwarfs the others: 100–260 PRs opened a month against 10–60 for dask and plotly.py. Its active PR authors roughly doubled, from about 45 a month in mid-2024 to about 90 in mid-2026.

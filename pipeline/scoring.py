@@ -23,6 +23,7 @@ METRICS = [
     ("merge_rate", "Throughput", +1),
     ("median_hours_to_merge", "Throughput", -1),
     ("pct_open_stale", "Backlog", -1),
+    ("open_backlog_trend_pct", "Backlog", -1),
     ("commit_trend_pct", "Activity trend", +1),
     ("contributor_trend_pct", "Contributor base", +1),
     ("top5_author_share", "Contributor base", -1),

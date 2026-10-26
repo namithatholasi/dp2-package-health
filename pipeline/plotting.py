@@ -61,8 +61,10 @@ def monthly_trends(con) -> str:
         ("median_first_review_hours", "Median time to first review", "hours (log scale)", True),
         ("commits", "Commits", "commits / month", False),
         ("active_contributors", "Active PR authors (non-bot)", "people / month", False),
+        ("open_prs", "Open PRs at month end (created since 2024)", "open PRs", False),
+        ("releases", "Releases", "releases / month", False),
     ]
-    fig, axes = plt.subplots(2, 3, figsize=(16, 8.5), sharex=True)
+    fig, axes = plt.subplots(2, 4, figsize=(20, 8.5), sharex=True)
     for ax, (col, title, unit, log_y) in zip(axes.flat, panels):
         for repo, g in monthly.groupby("repo"):
             ax.plot(g["month"], g[col], color=REPO_COLORS[repo], linewidth=1.8, label=repo)
