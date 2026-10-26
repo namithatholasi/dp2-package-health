@@ -214,7 +214,7 @@ None of these bursts came from bots, so they are real human activity, not automa
 
 **Decision: keep everything.** The flagged PRs are real slow reviews, which is exactly what a health score should notice, and the bursts are real work.
 - Every scored metric is a median, share, or slope, so these values can't dominate.
-- One caveat for Task 5: dask's four burst weeks all fall in January–March 2024, at the very start of the window. That raises the left end of its commit trend line and makes `commit_trend_pct` more negative than the rest of the window alone would.
+- One caveat for Task 5: dask's four burst weeks all fall in January–March 2024, at the very start of the window. That raises the left end of its commit trend line and makes `commit_trend_pct` steeper. The decline is still real: the trends plot shows dask's commits near zero by late 2026.
 
 **Descriptive statistics** (hours, read from `fct_pull_requests` and `mart_health_inputs`):
 
@@ -314,7 +314,7 @@ A radar chart of the six dimension subscores (z-units, + is healthier, 0 = group
 **Interpretation.** Each repo has a clearly different shape, and no repo is best everywhere.
 - **plotly.py (#1, +0.10)** wins by being above average on four of the six dimensions: Backlog, Activity trend, Contributor base, and Release cadence. It has the fewest stale open PRs (18%), the fastest-growing contributor base (+2.7% per month), and regular releases. Its weak spot is Responsiveness: it has the slowest median first review (16 h) and the longest tail (p90 ≈ 29 days).
 - **scikit-learn (#2, +0.01)** has by far the best Responsiveness. 99% of its merged PRs carry an approving review, consistent with the project requiring reviews before merging, and 64% of PRs get a review within a week. It also has the least concentrated contributor base, with the top 5 authors writing only 40% of merged PRs. But it has the lowest merge rate (70%) and the largest stale backlog (32%), which is what you'd expect when far more contributions arrive than maintainers can review.
-- **dask (#3, −0.11)** has the best Throughput by a wide margin: median merge in 12 h and an 87% merge rate. It also releases most often (15.6 per year). It ranks last because of the steepest commit decline (−7.5% per month, partly from its early-2024 burst) and a concentrated contributor base (top 5 = 70% of merged PRs).
+- **dask (#3, −0.11)** has the best Throughput by a wide margin: median merge in 12 h and an 87% merge rate. It also releases most often (15.6 per year). It ranks last because of the steepest commit decline (−7.5% per month: a burst in early 2024 and near-zero commits and merges by August–September 2026) and a concentrated contributor base (top 5 = 70% of merged PRs).
 - The ranking hinges mainly on the trade-off between Backlog and Responsiveness, not on any single metric.
 
 ### 2. Monthly trends — `plots/2_monthly_trends.png`
@@ -322,13 +322,17 @@ A radar chart of the six dimension subscores (z-units, + is healthier, 0 = group
 
 Small multiples from `mart_repo_monthly`, one panel per metric and one line per repo, from January 2024 through the last complete month. The current partial month is left out so it doesn't look like a drop. Time to first review uses a log scale because it is heavily skewed.
 
-**Interpretation.** The volume panels show raw size, which is why none of them are scored.
-- scikit-learn dwarfs the others in PRs opened and in active PR authors: about 64 people a month, against about 11 for dask and about 8 for plotly.py.
-- Commits are closer: about 23 per week for scikit-learn, 19 for plotly.py, and 9 for dask.
-- The size-free panels (merge ratio and median time to first review) overlap far more. A project five times bigger doesn't review five times faster, which is why the score uses rates and medians.
-- dask's commit line starts high, with its January–March 2024 burst weeks, then settles lower. That is what drives its negative commit trend.
-- Active-author lines drift slightly upward for all three repos (about +2% per month), so none of these communities is shrinking.
-- Single-week spikes (plotly.py in late October 2024, scikit-learn in early October 2025) show up as one-month bumps. They don't change the overall trend.
+**Interpretation.**
+- **Volume panels (PRs opened, PRs merged, commits, active authors).** These show raw size, which is why none of them are scored. scikit-learn dwarfs the others: 100–260 PRs opened a month against 10–60 for dask and plotly.py. Its active PR authors roughly doubled, from about 45 a month in mid-2024 to about 90 in mid-2026.
+- **Spikes:** visible bursts match the outlier weeks from Task 4.
+  - plotly.py commits jump to about 250 a month in October–November 2024, and again to about 165 in March 2025.
+  - scikit-learn has one large month in October 2025: about 260 PRs opened, about 200 merged, and about 200 commits.
+- **dask's decline is the clearest trend.** Commits fall from about 240 in January 2024 to about 25 a month through 2025, and to almost zero by August–September 2026. In those last months PRs merged also drop to about 1 and the merge ratio falls to about 0.15, even though PRs are still being opened (20–45 a month) and active authors rose to about 27. That pattern of contributions arriving but not being merged drives dask's last place on Activity trend.
+- **Size-free panels tell a different story from size.**
+  - scikit-learn's median time to first review is the steadiest line, at about 10–20 h every month.
+  - dask and plotly.py swing over three orders of magnitude, from under an hour to several hundred hours, and both drift upward in 2026.
+  - scikit-learn's merge ratio declines steadily, from about 0.85 in 2024 to about 0.5 by mid-2026, while dask and plotly.py mostly stay between 0.75 and 1.0.
+  - So scikit-learn reviews quickly and reliably, but a shrinking share of its growing PR volume gets merged.
 
 ### 3. Relationship plot — `plots/3_review_speed_vs_merge_ratio.png`
 ![Review speed vs merge ratio](plots/3_review_speed_vs_merge_ratio.png)
@@ -342,10 +346,11 @@ Each dot is one repo-month:
 
 **Interpretation.** Faster first review does **not** by itself mean more PRs get merged.
 - The whole-window X markers show dask and scikit-learn with nearly the same review speed (median about 12–13 h). dask merges 87% of resolved PRs, while scikit-learn merges only 70%.
-- plotly.py reviews more slowly (about 16 h) yet merges more than scikit-learn (80%).
-- What separates the repos is what happens *after* review: scikit-learn's large, open community sends in many PRs it ends up closing without merging. dask's smaller group merges most of what it gets.
-- Month to month, each repo's dots spread widely, across more than an order of magnitude in review time, so a single month says little. That's why the score uses whole-window medians and shares.
-- scikit-learn's bubbles are consistently the largest (about 64 active authors a month), and it still keeps review times as low as the much smaller dask. That is a sign of a well-staffed review process.
+- plotly.py reviews a bit more slowly (about 16 h) yet merges 80%.
+- **scikit-learn is tightly clustered:** every month sits between about 4 and 30 hours to first review. Its busiest months (the biggest bubbles) are *not* slower to review, but they sit lowest on merge ratio, around 48–66%. More contributors means more PRs that end up closed without merging.
+- **dask and plotly.py scatter across the whole chart,** from under an hour to several hundred hours, and from about 15% to 100% merged. With far fewer PRs a month, one or two slow or rejected PRs move a month's median a lot.
+- dask's two lowest dots (merge ratio about 15%, review 80–370 h) are its most recent months, the same slowdown seen in the trends plot.
+- Because single months are this noisy for the smaller repos, the score uses whole-window medians and shares rather than any one month.
 
 ---
 
