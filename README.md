@@ -104,14 +104,28 @@ Each file holds `repo`, `endpoint`, `url`, `page`, `fetched_at`, the unmodified 
 - A Prefect retry of `extract-repo` also resumes this way, so retries cost almost no quota.
 - **Ctrl-C** sets a stop flag that all fetch threads check before every request and sleep. A watchdog ends the process 15 s later if Prefect's shutdown stalls.
 
-**📋 paste from your run — interrupted run and resumed run.** Start a full run, press Ctrl-C after a few minutes, and run `python main.py` again. Paste lines from `logs/task1_extract.log` showing:
-- `Start mode -> first run…` in the first run, then the interrupt.
-- `Start mode -> resume…` in the second run.
-- The per-endpoint lines with nonzero `skipped (on disk)=` counts.
+**Interrupted run and resumed run** (from `logs/task1_extract.log`). The first full run started at 11:57 and was stopped with Ctrl-C about 2.5 minutes later, with roughly 530 pages on disk. The second run found no `_LOADED` marker, kept those pages, and only fetched what was missing:
 
 ```
-(paste here)
+2026-10-26 11:57:04,348 | INFO    | Start mode -> first run: data/raw/ is empty
+      ... Ctrl-C at ~11:59:30 (KeyboardInterrupt; flow marked Crashed) ...
+2026-10-26 11:59:45,584 | INFO    | Start mode -> resume: no _LOADED marker, keeping pages already on disk
+2026-10-26 12:02:41,134 | INFO    | plotly/plotly.py           commits    records=  2813  pages fetched=    0  skipped (on disk)=   29
+2026-10-26 12:02:41,136 | INFO    | plotly/plotly.py           pulls      records=   800  pages fetched=    0  skipped (on disk)=    8
+2026-10-26 12:02:41,137 | INFO    | plotly/plotly.py           releases   records=   109  pages fetched=    0  skipped (on disk)=    2
+2026-10-26 12:02:41,138 | INFO    | plotly/plotly.py           pr_reviews records=  1581  pages fetched=  422  skipped (on disk)=  249
+2026-10-26 12:06:52,576 | INFO    | dask/dask                  commits    records=  1371  pages fetched=    0  skipped (on disk)=   14
+2026-10-26 12:06:52,577 | INFO    | dask/dask                  pulls      records=  1400  pages fetched=    0  skipped (on disk)=   14
+2026-10-26 12:06:52,578 | INFO    | dask/dask                  releases   records=    44  pages fetched=    0  skipped (on disk)=    1
+2026-10-26 12:06:52,579 | INFO    | dask/dask                  pr_reviews records=  1985  pages fetched=  972  skipped (on disk)=  244
+2026-10-26 12:45:19,332 | INFO    | scikit-learn/scikit-learn  commits    records=  3333  pages fetched=    0  skipped (on disk)=   34
+2026-10-26 12:45:19,333 | INFO    | scikit-learn/scikit-learn  pulls      records=  6300  pages fetched=    0  skipped (on disk)=   63
+2026-10-26 12:45:19,334 | INFO    | scikit-learn/scikit-learn  releases   records=    51  pages fetched=    0  skipped (on disk)=    1
+2026-10-26 12:45:19,335 | INFO    | scikit-learn/scikit-learn  pr_reviews records= 18176  pages fetched= 5150  skipped (on disk)=   25
+2026-10-26 12:45:19,348 | INFO    | Extract finished: 6544 requests in 45.6 min (2.7 min sleeping for rate-limit resets)
 ```
+
+All commits, PR list, and release pages, plus 518 review pages, came from disk. The resumed run never re-requested them.
 
 ## Task 2 — Load
 
@@ -121,18 +135,31 @@ Each file holds `repo`, `endpoint`, `url`, `page`, `fetched_at`, the unmodified 
 
 **Incremental loads.** `_load_state` stores one row per repo and endpoint: the newest `updated_at`, the row count, and `loaded_at`. It is updated only after every file has loaded, and then `_LOADED` is written. The next run's Task 1 reads these watermarks.
 
-**📋 paste from your run — loading twice gives identical counts** (`logs/task2_load.log`, lines like `raw_commits … after load #1=… after load #2 (same files)=…`):
+**Loading twice gives identical counts** (`logs/task2_load.log`). The first block is the full load. The second is the incremental load on top of it, where 300 re-fetched PRs became 1 new row because the other 299 were upserts:
 
 ```
-(paste here)
+-- full run --
+raw_commits        files=   77  records in files=  7517  rows before=     0  after load #1=  7517  after load #2 (same files)=  7517
+raw_pull_requests  files=   85  records in files=  8500  rows before=     0  after load #1=  8500  after load #2 (same files)=  8500
+raw_pr_reviews     files= 7062  records in files= 21742  rows before=     0  after load #1= 21742  after load #2 (same files)= 21742
+raw_releases       files=    4  records in files=   204  rows before=     0  after load #1=   204  after load #2 (same files)=   204
+-- incremental run --
+raw_commits        files=    3  records in files=    37  rows before=  7517  after load #1=  7517  after load #2 (same files)=  7517
+raw_pull_requests  files=    3  records in files=   300  rows before=  8500  after load #1=  8501  after load #2 (same files)=  8501
+raw_pr_reviews     files=    5  records in files=     1  rows before= 21742  after load #1= 21742  after load #2 (same files)= 21742
+raw_releases       files=    4  records in files=   204  rows before=   204  after load #1=   204  after load #2 (same files)=   204
 ```
 
-**📋 paste from your run — request counts, full vs. incremental.** Use the `API odometer` block and the `Extract finished: N requests` line from `logs/task1_extract.log`: once from the first full run, once from a second run right afterwards.
+**Request counts, full vs. incremental** (REST mode, from the `Extract finished` lines):
 
-| Run | Requests | Runtime |
+| Run | Requests | Extract runtime |
 |-----|---------:|--------:|
-| Full | | |
-| Incremental | | |
+| Full (resumed after the interrupt) | 6,544 | 45.6 min (2.7 min sleeping for the rate-limit reset) |
+| Incremental, run right after | 15 | 0.1 min |
+
+The full-run count covers the resumed run. The roughly 530 requests made before the Ctrl-C landed pages on disk and were not repeated.
+
+The incremental run made one commits page per repo (since the watermark minus a 3-day overlap), one PR page per repo (stopped at the watermark), the release pages, and review calls only for the PRs updated since the last load.
 
 ## Task 3 — dbt
 
@@ -248,7 +275,7 @@ Each dot is one repo-month:
 | Item | Status | Where |
 |---|---|---|
 | Concurrent fetching | ✅ | `extract_github` in `main.py` submits one `extract-repo` task per repo (`.submit`, run in Prefect's thread pool). All three share one `GitHubSession`, so the single `RateLimiter` in `pipeline/api_client.py` keeps total usage under the quota. |
-| API odometer | ✅ | `Odometer` in `pipeline/api_client.py` counts every HTTP request, including retries, per repo and endpoint. The total is logged at the end of Task 1 and by the flow (`API odometer: N GitHub requests this flow run`). **📋 your count:** ____ |
+| API odometer | ✅ | `Odometer` in `pipeline/api_client.py` counts every HTTP request, including retries, per repo and endpoint. The total is logged at the end of Task 1 and by the flow (`API odometer: N GitHub requests this flow run`). **Counts:** 6,544 (REST full, resumed), 15 (REST incremental), 263 (GraphQL full). |
 | GraphQL ingestion | ✅ | `python main.py --graphql` (details below) |
 | Scheduled deployment | ✅ | `python main.py deploy`, on the 28th of each month; see [DEPLOYMENTS.md](DEPLOYMENTS.md) |
 
@@ -264,10 +291,20 @@ With `--graphql` (flow parameter `ingest="graphql"`), Task 1 fetches pull reques
 - **Edge case:** a PR with more than 100 reviews has its reviews fetched with REST instead, so nothing is cut off.
 - **Check:** in testing, REST and GraphQL runs on the same data produced identical `fct_pull_requests`, `stg_pr_reviews`, and PR/review metrics.
 
-**📋 paste from your runs — REST vs. GraphQL** (the `Extract finished (… mode, full run): N requests in M min` line from `logs/task1_extract.log`). For the GraphQL number, start from scratch (delete `data/` and `packages.duckdb`) and run `python main.py --graphql`.
+**REST vs. GraphQL** (from `logs/task1_extract.log`). The GraphQL run started from scratch, after deleting `data/` and `packages.duckdb`:
 
 | Ingestion | Run | Requests | Extract runtime |
 |---|---|---:|---:|
-| REST | full | | |
-| GraphQL | full | | |
-| REST or GraphQL | incremental | | |
+| REST | full | 6,544 (+~530 before the interrupt) | 45.6 min |
+| GraphQL | full | **263** (170 GraphQL points) | **4.3 min** |
+| REST | incremental | 15 | 0.1 min |
+
+```
+Extract finished: 6544 requests in 45.6 min (2.7 min sleeping for rate-limit resets)
+Extract finished (REST mode, incremental run): 15 requests in 0.1 min (0.0 min sleeping for rate-limit resets)
+Extract finished (GRAPHQL mode, full run): 263 requests in 4.3 min (0.0 min sleeping for rate-limit resets); GraphQL points used: 170
+```
+
+GraphQL needed about **25× fewer requests** and finished **about 10× faster**. Of its 263 requests, 170 were GraphQL queries (50 PRs plus their reviews each). The rest were REST commit and release pages, plus 12 REST review pages for the few PRs with more than 100 reviews.
+
+The two runs loaded **identical** raw tables: 7,517 commits, 8,500 PRs, 21,742 reviews, and 204 releases. They also produced the same final ranking.
