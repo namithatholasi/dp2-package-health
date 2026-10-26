@@ -251,7 +251,7 @@ Every repo's p90 is about 17–44× its median, which is why the rubric asks for
 - `commit_trend_pct` and `contributor_trend_pct`: regression slopes over the full window.
 - `open_backlog_trend_pct`: whether the open-PR pile is growing or shrinking.
 
-The backlog trend uses only the last 12 complete months. Only PRs created since 2024 count, so every repo's open backlog starts near zero in January 2024 and fills up for months. Over the whole window that would look like growth everywhere, which is an artifact of the cutoff, not of health.
+The backlog trend uses only the last 12 complete months. Only PRs created since 2024 count, so every repo's open backlog starts near zero in January 2024 and keeps accumulating long-lived PRs, fastest in the first months. Over the whole window that would look like growth everywhere, partly as an artifact of the cutoff rather than of health. The last 12 months is the stretch least affected by it.
 
 **Scoring model.**
 1. Each metric is converted to a z-score across the three repos, and its sign is flipped when lower is healthier, so + always means healthier than the group average.
@@ -336,7 +336,11 @@ Small multiples from `mart_repo_monthly`, one panel per metric and one line per 
   - plotly.py commits jump to about 250 a month in October–November 2024, and again to about 165 in March 2025.
   - scikit-learn has one large month in October 2025: about 260 PRs opened, about 200 merged, and about 200 commits.
 - **dask's decline is the clearest trend.** Commits fall from about 240 in January 2024 to about 25 a month through 2025, and to almost zero by August–September 2026. In those last months PRs merged also drop to about 1 and the merge ratio falls to about 0.15, even though PRs are still being opened (20–45 a month) and active authors rose to about 27. That pattern of contributions arriving but not being merged drives dask's last place on Activity trend.
-- **Open PRs at month end.** This panel shows the backlog of PRs created since 2024 that are still open. Every line climbs in early 2024, because the count starts from zero at the cutoff; that's why the backlog metric uses only the last 12 months. Over that last year dask's open pile grows fastest (about +12% per month, as merges stop), while scikit-learn's and plotly.py's grow far more slowly (about +3.5–3.8% per month).
+- **Open PRs at month end.** This panel counts PRs created since 2024 that were still open at the end of each month. Every line rises over the window, partly because the count starts from zero at the cutoff and long-lived PRs keep piling up; that's why the backlog metric looks only at the last 12 months.
+  - scikit-learn's pile is by far the largest and climbs steadily, from about 60 to about 375.
+  - dask's stays small (10–50) until 2026, then roughly triples to about 155 as merges stop.
+  - plotly.py's grows slowly, then jumps from about 37 to about 70 in the last two months.
+  - In relative terms over the last year, scikit-learn's +125 PRs on a base of about 300 (≈ +3.8% per month) counts as modest growth, similar to plotly.py's. dask's (≈ +12% per month) is the steepest. This is the size normalization at work: a big project's pile is judged against its own size.
 - **Size-free panels tell a different story from size.**
   - scikit-learn's median time to first review is the steadiest line, at about 10–20 h every month.
   - dask and plotly.py swing over three orders of magnitude, from under an hour to several hundred hours, and both drift upward in 2026.
