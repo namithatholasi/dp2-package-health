@@ -12,7 +12,7 @@ from collections import Counter
 
 import httpx
 
-from .config import RATE_LIMIT_BUFFER, SECRET_BLOCK
+from .config import API_BASE, RATE_LIMIT_BUFFER, SECRET_BLOCK
 
 # Set by Ctrl-C (see main.py). Worker threads check it before every request and every
 # sleep, so an interrupted run stops promptly instead of finishing in the background.
@@ -72,7 +72,8 @@ class RateLimiter:
     lock, so every concurrent task pauses together.
     """
 
-    def __init__(self, log_fn=print):
+    def __init__(self, log_fn=print, name: str = "REST"):
+        self.name = name
         self.lock = threading.Lock()
         self.remaining = None
         self.reset_at = None
@@ -84,7 +85,7 @@ class RateLimiter:
             if self.remaining is not None and self.remaining <= RATE_LIMIT_BUFFER:
                 wait = max(0.0, (self.reset_at or time.time()) - time.time()) + 5
                 self.log_fn(
-                    f"Rate limit: {self.remaining} requests left; sleeping {wait:.0f}s "
+                    f"{self.name} rate limit: {self.remaining} left; sleeping {wait:.0f}s "
                     f"until reset at {time.strftime('%H:%M:%S', time.localtime(self.reset_at or 0))}"
                 )
                 pause(wait)
@@ -92,6 +93,14 @@ class RateLimiter:
                 self.remaining = None  # unknown until the next response tells us
             elif self.remaining is not None:
                 self.remaining -= 1  # reserve one request for this thread
+
+    def set_budget(self, remaining: int, reset_iso: str) -> None:
+        """Update from a GraphQL `rateLimit` field (resetAt is an ISO timestamp)."""
+        from datetime import datetime
+
+        reset_at = int(datetime.fromisoformat(reset_iso.replace("Z", "+00:00")).timestamp())
+        with self.lock:
+            self.remaining, self.reset_at = remaining, reset_at
 
     def update(self, headers) -> None:
         if "X-RateLimit-Remaining" not in headers:
@@ -131,7 +140,9 @@ class Odometer:
 class GitHubSession:
     def __init__(self, token: str, log_fn=print):
         self.log_fn = log_fn
-        self.limiter = RateLimiter(log_fn)
+        self.limiter = RateLimiter(log_fn, "REST")
+        self.gql_limiter = RateLimiter(log_fn, "GraphQL")
+        self.gql_points_used = 0
         self.odometer = Odometer()
         self.client = httpx.Client(
             headers={
@@ -144,8 +155,49 @@ class GitHubSession:
             follow_redirects=True,
         )
 
-    def get(self, url: str, repo: str, endpoint: str, max_attempts: int = 5):
-        """GET one page. Returns (json_body, next_url).
+    def get(self, url: str, repo: str, endpoint: str):
+        """REST GET of one page. Returns (json_body, next_url from the Link header)."""
+        resp = self._request("GET", url, repo, endpoint, self.limiter)
+        return self._json(resp, url), resp.links.get("next", {}).get("url")
+
+    def graphql(self, query: str, variables: dict, repo: str, max_attempts: int = 5) -> dict:
+        """POST one GraphQL query. Returns the "data" object.
+
+        GraphQL has its own 5,000-point hourly budget, tracked by a separate limiter
+        that is updated from the query's own `rateLimit { remaining resetAt }` field.
+        """
+        url = f"{API_BASE}/graphql"
+        for attempt in range(1, max_attempts + 1):
+            resp = self._request("POST", url, repo, "graphql", self.gql_limiter, {"query": query, "variables": variables})
+            body = self._json(resp, url)
+            errors = body.get("errors") or []
+            if any(e.get("type") == "RATE_LIMITED" for e in errors):
+                wait = max(0.0, (self.gql_limiter.reset_at or time.time()) - time.time()) + 5
+                self.log_fn(f"GraphQL RATE_LIMITED for {repo}; sleeping {wait:.0f}s (attempt {attempt})")
+                pause(wait)
+                continue
+            if errors and not body.get("data"):
+                # e.g. "Something went wrong while executing your query" (a server-side timeout)
+                msg = "; ".join(e.get("message", "?") for e in errors)[:300]
+                self.log_fn(f"GraphQL error for {repo} (attempt {attempt}): {msg}; backing off")
+                pause(min(60, 5 * 2**attempt))
+                continue
+            rate = (body.get("data") or {}).get("rateLimit")
+            if rate:
+                self.gql_limiter.set_budget(rate["remaining"], rate["resetAt"])
+                self.gql_points_used += rate.get("cost", 0)
+            return body["data"]
+        raise TransientHTTPError(f"GraphQL query for {repo} failed after {max_attempts} attempts")
+
+    @staticmethod
+    def _json(resp, url):
+        try:
+            return resp.json()
+        except json.JSONDecodeError as exc:
+            raise TransientHTTPError(f"Unparseable JSON from {url}: {exc}") from exc
+
+    def _request(self, method: str, url: str, repo: str, endpoint: str, limiter, json_body=None, max_attempts: int = 5):
+        """Send one request and return the 200 response.
 
         Handles the cases where waiting and retrying inside this call is the right
         move (primary/secondary rate limits, brief 5xx blips). If the problem
@@ -156,23 +208,19 @@ class GitHubSession:
         for attempt in range(1, max_attempts + 1):
             if STOP.is_set():
                 raise Interrupted("Run interrupted (Ctrl-C)")
-            self.limiter.wait_for_budget()
+            limiter.wait_for_budget()
             try:
-                resp = self.client.get(url)
+                resp = self.client.request(method, url, json=json_body)
             except httpx.TransportError as exc:
                 last_problem = f"network error {type(exc).__name__}: {exc}"
                 self.log_fn(f"{last_problem} on {url} (attempt {attempt}); backing off")
                 pause(min(60, 5 * 2**attempt))
                 continue
             self.odometer.tick(repo, endpoint)
-            self.limiter.update(resp.headers)
+            limiter.update(resp.headers)
 
             if resp.status_code == 200:
-                try:
-                    body = resp.json()
-                except json.JSONDecodeError as exc:
-                    raise TransientHTTPError(f"Unparseable JSON from {url}: {exc}") from exc
-                return body, resp.links.get("next", {}).get("url")
+                return resp
 
             if resp.status_code in (403, 429):
                 if resp.headers.get("X-RateLimit-Remaining") == "0":

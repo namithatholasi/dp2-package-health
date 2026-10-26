@@ -151,37 +151,86 @@ def commits_since(watermark):
     return max(start.strftime("%Y-%m-%dT%H:%M:%SZ"), WINDOW_START_ISO)
 
 
-def extract_repo(session: GitHubSession, repo: str, watermarks: dict, log) -> dict:
-    """Commits, PRs, releases, then reviews for every in-window PR on disk."""
-    base = f"{API_BASE}/repos/{repo}"
-    out = repo_dir(repo)
-    results = {}
+PR_QUERY = """
+query($owner: String!, $name: String!, $cursor: String) {
+  rateLimit { cost remaining resetAt }
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 50, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number state url createdAt updatedAt closedAt mergedAt
+        author { login __typename }
+        reviews(first: 100) {
+          totalCount
+          nodes { databaseId state submittedAt author { login __typename } }
+        }
+      }
+    }
+  }
+}
+"""
 
-    since = commits_since(watermarks.get((repo, "commits")))
-    results["commits"] = crawl(
-        session, repo, "commits", f"{base}/commits?since={since}&per_page={PER_PAGE}", out / "commits"
-    )
 
-    # PRs have no date filter: newest-updated first, stop once a page ends past the cutoff.
-    pr_cutoff = watermarks.get((repo, "pulls"), WINDOW_START_ISO)
+def crawl_graphql_pulls(session: GitHubSession, repo: str, cutoff: str, folder: Path) -> dict:
+    """PRs with their reviews via GraphQL, 50 PRs per query, following endCursor.
 
-    def past_cutoff(body) -> bool:
-        return bool(body) and body[-1]["updated_at"] < pr_cutoff
+    Same landing/resume idea as crawl(): one file per response page, holding the
+    unmodified response "data", the cursor it was requested with, and next_cursor.
+    Newest-updated first; stops once a page ends before the cutoff.
+    """
+    owner, name = repo.split("/")
+    stats = {"records": 0, "fetched": 0, "skipped": 0}
+    cursor, page_no = None, 1
+    while True:
+        path = folder / f"page_{page_no:04d}.json"
+        page = None
+        if path.exists():
+            try:
+                page = json.loads(path.read_text(encoding="utf-8"))
+                if page.get("cursor") != cursor or "data" not in page:
+                    page = None
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                path.unlink()
+        if page is not None:
+            stats["skipped"] += 1
+        else:
+            data = session.graphql(PR_QUERY, {"owner": owner, "name": name, "cursor": cursor}, repo)
+            conn = data["repository"]["pullRequests"]
+            nodes = conn["nodes"]
+            done = not conn["pageInfo"]["hasNextPage"] or (nodes and nodes[-1]["updatedAt"] < cutoff)
+            page = {
+                "repo": repo,
+                "endpoint": "graphql_pulls",
+                "url": f"{API_BASE}/graphql",
+                "cursor": cursor,
+                "page": page_no,
+                "fetched_at": utc_now_iso(),
+                "next_cursor": None if done else conn["pageInfo"]["endCursor"],
+                "data": data,
+            }
+            write_page(path, page)
+            stats["fetched"] += 1
+        stats["records"] += len(page["data"]["repository"]["pullRequests"]["nodes"])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            return stats
+        page_no += 1
 
-    results["pulls"] = crawl(
-        session,
-        repo,
-        "pulls",
-        f"{base}/pulls?state=all&sort=updated&direction=desc&per_page={PER_PAGE}",
-        out / "pulls",
-        stop_fn=past_cutoff,
-    )
 
-    results["releases"] = crawl(session, repo, "releases", f"{base}/releases?per_page={PER_PAGE}", out / "releases")
+def prs_with_many_reviews(repo: str) -> list:
+    """PRs whose reviews didn't fit in GraphQL's first 100; fetched via REST instead."""
+    numbers = []
+    for path in sorted((repo_dir(repo) / "graphql_pulls").glob("page_*.json")):
+        for pr in json.loads(path.read_text(encoding="utf-8"))["data"]["repository"]["pullRequests"]["nodes"]:
+            if pr["createdAt"] >= WINDOW_START_ISO and pr["reviews"]["totalCount"] > 100:
+                numbers.append(pr["number"])
+    return numbers
 
-    # One reviews call per PR created in the window (only new/updated PRs on incremental runs).
-    numbers = pr_numbers_needing_reviews(repo, pr_cutoff)
-    review_stats = {"records": 0, "fetched": 0, "skipped": 0, "prs": len(numbers), "failed": 0}
+
+def rest_reviews(session: GitHubSession, repo: str, numbers: list, log) -> dict:
+    """One REST reviews crawl per PR number."""
+    base, out = f"{API_BASE}/repos/{repo}", repo_dir(repo)
+    stats = {"records": 0, "fetched": 0, "skipped": 0, "prs": len(numbers), "failed": 0}
     for i, number in enumerate(numbers, 1):
         try:
             s = crawl(
@@ -192,18 +241,53 @@ def extract_repo(session: GitHubSession, repo: str, watermarks: dict, log) -> di
                 out / "pr_reviews" / f"pr_{number}",
             )
         except PermanentHTTPError as exc:
-            review_stats["failed"] += 1
+            stats["failed"] += 1
             log.warning(f"{repo} PR #{number}: reviews not fetched ({exc}); will retry next run")
             continue
         for key in ("records", "fetched", "skipped"):
-            review_stats[key] += s[key]
+            stats[key] += s[key]
         if i % 500 == 0:
             log.info(f"{repo}: reviews for {i}/{len(numbers)} PRs done")
-    results["pr_reviews"] = review_stats
+    return stats
+
+
+def extract_repo(session: GitHubSession, repo: str, watermarks: dict, log, ingest: str = "rest") -> dict:
+    """Commits and releases (REST), then PRs + reviews via REST or GraphQL."""
+    base = f"{API_BASE}/repos/{repo}"
+    out = repo_dir(repo)
+    results = {}
+
+    since = commits_since(watermarks.get((repo, "commits")))
+    results["commits"] = crawl(
+        session, repo, "commits", f"{base}/commits?since={since}&per_page={PER_PAGE}", out / "commits"
+    )
+    results["releases"] = crawl(session, repo, "releases", f"{base}/releases?per_page={PER_PAGE}", out / "releases")
+
+    # PRs have no date filter: newest-updated first, stop once a page ends past the cutoff.
+    pr_cutoff = watermarks.get((repo, "pulls"), WINDOW_START_ISO)
+
+    if ingest == "graphql":
+        # One query returns 50 PRs with up to 100 reviews each (replaces ~50 REST calls).
+        results["graphql_pulls"] = crawl_graphql_pulls(session, repo, pr_cutoff, out / "graphql_pulls")
+        results["pr_reviews"] = rest_reviews(session, repo, prs_with_many_reviews(repo), log)
+    else:
+        def past_cutoff(body) -> bool:
+            return bool(body) and body[-1]["updated_at"] < pr_cutoff
+
+        results["pulls"] = crawl(
+            session,
+            repo,
+            "pulls",
+            f"{base}/pulls?state=all&sort=updated&direction=desc&per_page={PER_PAGE}",
+            out / "pulls",
+            stop_fn=past_cutoff,
+        )
+        # One reviews call per PR created in the window (only new/updated PRs on incremental runs).
+        results["pr_reviews"] = rest_reviews(session, repo, pr_numbers_needing_reviews(repo, pr_cutoff), log)
 
     for endpoint, s in results.items():
         log.info(
-            f"{repo:<26} {endpoint:<10} records={s['records']:>6}  "
+            f"{repo:<26} {endpoint:<13} records={s['records']:>6}  "
             f"pages fetched={s['fetched']:>5}  skipped (on disk)={s['skipped']:>5}"
         )
     return results

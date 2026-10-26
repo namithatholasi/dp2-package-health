@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 import duckdb
 import pandas as pd
 
-from .config import DB_PATH, LOADED_MARKER, PROJECT_DIR, RAW_DIR, RAW_TABLES
+from .config import DB_PATH, LOADED_MARKER, PROJECT_DIR, RAW_DIR, RAW_TABLES, WINDOW_START_ISO
 
 # Natural key and "updated" timestamp for each endpoint's records.
 KEY_FNS = {
@@ -63,9 +63,57 @@ def create_tables(con) -> None:
 
 
 def landed_files(endpoint: str) -> list:
-    """Every landed page for an endpoint, across all repos (reviews sit one level deeper)."""
-    pattern = "pr_reviews/pr_*/page_*.json" if endpoint == "pr_reviews" else f"{endpoint}/page_*.json"
-    return sorted(RAW_DIR.glob(f"*/{pattern}"))
+    """Every landed page holding records for an endpoint, across all repos.
+
+    PRs and reviews can come from REST pages or from GraphQL pages (which hold both).
+    """
+    patterns = {
+        "pr_reviews": ["pr_reviews/pr_*/page_*.json", "graphql_pulls/page_*.json"],
+        "pulls": ["pulls/page_*.json", "graphql_pulls/page_*.json"],
+    }.get(endpoint, [f"{endpoint}/page_*.json"])
+    return sorted(p for pattern in patterns for p in RAW_DIR.glob(f"*/{pattern}"))
+
+
+def _user(author):
+    """GraphQL author -> REST-style user. Bots are typed by __typename (no '[bot]' suffix in GraphQL)."""
+    if not author:
+        return None
+    return {"login": author["login"], "type": "Bot" if author.get("__typename") == "Bot" else "User"}
+
+
+def graphql_records(page: dict, endpoint: str) -> list:
+    """Turn a landed GraphQL page into REST-shaped records so staging treats both sources alike.
+
+    Field names match the REST API (created_at, user.login, pull_request_url, ...); the
+    original GraphQL node is kept under "graphql" in the payload.
+    """
+    repo, out = page["repo"], []
+    for pr in page["data"]["repository"]["pullRequests"]["nodes"]:
+        if endpoint == "pulls":
+            out.append({
+                "number": pr["number"],
+                "state": "open" if pr["state"] == "OPEN" else "closed",
+                "created_at": pr["createdAt"],
+                "updated_at": pr["updatedAt"],
+                "closed_at": pr["closedAt"],
+                "merged_at": pr["mergedAt"],
+                "user": _user(pr["author"]),
+                "html_url": pr["url"],
+                "graphql": {k: v for k, v in pr.items() if k != "reviews"},
+            })
+        elif pr["createdAt"] >= WINDOW_START_ISO:  # reviews only for in-window PRs, as in REST mode
+            for rv in pr["reviews"]["nodes"]:
+                if rv.get("databaseId") is None:
+                    continue
+                out.append({
+                    "id": rv["databaseId"],  # same id the REST API uses, so both sources upsert together
+                    "state": rv["state"],
+                    "submitted_at": rv["submittedAt"],
+                    "user": _user(rv["author"]),
+                    "pull_request_url": f"https://api.github.com/repos/{repo}/pulls/{pr['number']}",
+                    "graphql": rv,
+                })
+    return out
 
 
 def records_frame(endpoint: str) -> pd.DataFrame:
@@ -78,7 +126,8 @@ def records_frame(endpoint: str) -> pd.DataFrame:
         except json.JSONDecodeError as exc:
             raise ValueError(f"Cannot parse landed file {path}: {exc}") from exc
         source = str(path.relative_to(PROJECT_DIR))
-        for rec in page["data"]:
+        records = graphql_records(page, endpoint) if page["endpoint"] == "graphql_pulls" else page["data"]
+        for rec in records:
             rows.append(
                 {
                     "repo": page["repo"],

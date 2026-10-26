@@ -1,14 +1,17 @@
 """DS 3022 Data Project 2 - Open Source Package Health (Package Set B).
 
 One Prefect flow, six core tasks:
-    1 extract_github   GitHub REST API -> data/raw/*.json   (repos fetched concurrently)
+    1 extract_github   GitHub API -> data/raw/*.json  (repos fetched concurrently;
+                       PRs + reviews via REST by default, or GraphQL with --graphql)
     2 load_duckdb      data/raw/*.json -> raw_* tables in packages.duckdb
     3 dbt_build        staging, fact, and mart models + tests (only place dbt runs)
     4 validate_data    Python checks: completeness, outliers, descriptive statistics
     5 score_health     composite health score + ranking, written back to DuckDB
     6 make_plots       three PNGs in plots/
 
-Run:  export GITHUB_TOKEN=<your PAT>;  python main.py
+Run:  export GITHUB_TOKEN=<your PAT>;  python main.py            (REST)
+                                          python main.py --graphql  (GraphQL for PRs + reviews)
+      python main.py deploy    register the monthly Prefect deployment
 """
 
 import json
@@ -37,19 +40,20 @@ from pipeline.logs import TaskLogger
     retry_delay_seconds=exponential_backoff(backoff_factor=30),  # 30s, 60s, 120s
     retry_condition_fn=retry_unless_permanent,  # no point retrying a bad token or a 404
 )
-def extract_repo(repo: str, watermarks: dict) -> dict:
+def extract_repo(repo: str, watermarks: dict, ingest: str) -> dict:
     """Helper task, one per repo, run concurrently. A retry resumes from the pages on disk."""
     log = TaskLogger("task1_extract")
-    return extract.extract_repo(get_session(log.info), repo, watermarks, log)
+    return extract.extract_repo(get_session(log.info), repo, watermarks, log, ingest)
 
 
 @task(name="1-extract-github")
-def extract_github() -> dict:
+def extract_github(ingest: str = "rest") -> dict:
     log = TaskLogger("task1_extract")
     started = time.time()
     mode = extract.prepare_raw_dir()
     watermarks = extract.read_watermarks()
     log.info(f"Start mode -> {mode}")
+    log.info(f"Ingestion mode -> {ingest.upper()} for pull requests and reviews")
     log.info(
         "Request window -> "
         + ("INCREMENTAL: only records updated since the _load_state watermarks" if watermarks else "FULL: since 2024-01-01")
@@ -57,16 +61,20 @@ def extract_github() -> dict:
     session = get_session(log.info, fresh=True)  # one shared rate limiter + odometer for this run
 
     # Concurrent fetching: one helper task per repo, all sharing the same rate limiter.
-    futures = [extract_repo.submit(repo, watermarks) for repo in REPOS]
+    futures = [extract_repo.submit(repo, watermarks, ingest) for repo in REPOS]
     results = {repo: f.result() for repo, f in zip(REPOS, futures)}
 
     log.block("API odometer: requests this run by repo and endpoint", session.odometer.summary())
     minutes = (time.time() - started) / 60
+    slept = (session.limiter.seconds_slept + session.gql_limiter.seconds_slept) / 60
+    run_kind = "incremental" if watermarks else "full"
     log.info(
-        f"Extract finished: {session.odometer.total} requests in {minutes:.1f} min "
-        f"({session.limiter.seconds_slept / 60:.1f} min sleeping for rate-limit resets)"
+        f"Extract finished ({ingest.upper()} mode, {run_kind} run): {session.odometer.total} requests "
+        f"in {minutes:.1f} min ({slept:.1f} min sleeping for rate-limit resets)"
+        + (f"; GraphQL points used: {session.gql_points_used}" if ingest == "graphql" else "")
     )
-    return {"requests": session.odometer.total, "incremental": bool(watermarks), "results": results}
+    return {"requests": session.odometer.total, "incremental": bool(watermarks), "ingest": ingest,
+            "minutes": round(minutes, 1), "results": results}
 
 
 # ---------------------------------------------------------------- Task 2: Load
@@ -134,15 +142,19 @@ def make_plots() -> list:
 
 # ---------------------------------------------------------------- Flow
 @flow(name="cku5zp-package-health-flow", log_prints=True)
-def package_health_flow() -> dict:
-    extracted = extract_github()
+def package_health_flow(ingest: str = "rest") -> dict:
+    """ingest = "rest" (default) or "graphql": how pull requests and reviews are fetched."""
+    if ingest not in ("rest", "graphql"):
+        raise ValueError(f"ingest must be 'rest' or 'graphql', got {ingest!r}")
+    extracted = extract_github(ingest)
     load_duckdb()
     dbt_build()
     validate_data()
     ranking = score_health()
     plots = make_plots()
     print(f"API odometer: {extracted['requests']} GitHub requests this flow run "
-          f"({'incremental' if extracted['incremental'] else 'full'} run)")
+          f"({ingest.upper()} mode, {'incremental' if extracted['incremental'] else 'full'} run, "
+          f"extract took {extracted['minutes']} min)")
     print(f"Final ranking (healthiest first): {ranking}")
     return {"requests": extracted["requests"], "ranking": ranking, "plots": plots}
 
@@ -163,8 +175,21 @@ def deploy() -> None:
     ).deploy(
         name="cku5zp-deployment",
         work_pool_name="uvasds-k8s-pool",
+        # runs midnight Eastern on the 28th of every month
         schedule=Cron("0 0 28 * *", timezone="America/New_York"),
-        job_variables={"cpu_request": "2", "cpu_limit": "2", "memory_request": "2Gi", "memory_limit": "4Gi"},
+        # Each run starts in a fresh container with no data/ on disk, so GraphQL keeps it to minutes.
+        parameters={"ingest": "graphql"},
+        job_variables={
+            "cpu_request": "2",
+            "cpu_limit": "2",
+            "memory_request": "2Gi",
+            "memory_limit": "4Gi",
+            # The worker image installs these before the flow starts (dbt, duckdb, ...).
+            "env": {"EXTRA_PIP_PACKAGES": " ".join(
+                line.strip() for line in (PROJECT_DIR / "requirements.txt").read_text().splitlines()
+                if line.strip() and not line.startswith(("#", "prefect"))
+            )},
+        },
     )
 
 
@@ -187,4 +212,4 @@ if __name__ == "__main__":
         deploy()
     else:
         signal.signal(signal.SIGINT, _on_ctrl_c)
-        package_health_flow()
+        package_health_flow(ingest="graphql" if "--graphql" in sys.argv else "rest")

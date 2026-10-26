@@ -112,3 +112,28 @@ See the [NYC-Taxi-Monthly](https://sds-prefect.pods.uvarc.io/v2/deployments/depl
 The savvy BSDS student will recognize that some outputs such as plots will not be available since they are built into the remote environment executing the code. This is okay ;^)
 
 (In production the plots would be copied off to remote storage like S3, etc.)
+---
+
+# My deployment (cku5zp)
+
+**Flow:** `main.py:package_health_flow` · **Deployment:** `cku5zp-deployment` · **Pool:** `uvasds-k8s-pool`
+**Schedule:** `0 0 28 * *`, America/New_York (midnight on the 28th of every month)
+
+The deployment code is `deploy()` in `main.py`. It clones this private repo using the Secret block `cku5zp-pat`, and the flow also reads the GitHub API token from that block, because there is no `GITHUB_TOKEN` in the worker's environment.
+
+It runs with `ingest="graphql"`: every scheduled run starts in a fresh container with no `data/` folder, so GraphQL keeps the run to minutes instead of hours. The dependencies in `requirements.txt` are passed to the worker through `EXTRA_PIP_PACKAGES`.
+
+## Deployment command
+
+```bash
+export PREFECT_API_URL=https://sds-prefect.pods.uvarc.io/api
+python main.py deploy
+```
+
+## Log of one manually triggered run
+
+📋 Paste the log of the run you triggered with the **Run** button at https://sds-prefect.pods.uvarc.io/v2/deployments.
+
+```
+(paste here)
+```

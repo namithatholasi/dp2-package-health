@@ -22,12 +22,17 @@ export GITHUB_TOKEN=ghp_...            # never commit this; GH_PAT also works
 # optional: send logs to the class Prefect server
 export PREFECT_API_URL=https://sds-prefect.pods.uvarc.io/api
 
-python main.py                          # or: time python main.py
+python main.py                          # REST ingestion (default); or: time python main.py
+python main.py --graphql                # GraphQL ingestion for pull requests + reviews (extended item)
 ```
 
 If no environment variable is set, the flow falls back to a Prefect Secret block named `cku5zp-pat`.
 
-**Expected runtime.** A full run makes roughly 7,000–7,500 requests (about 7,000 of them are per-PR review calls), which is more than the 5,000/hour limit. Expect about **1.5–2 hours**, including one sleep of up to an hour while the rate limit resets. An incremental run (any later run) takes **a few minutes**. Tasks 2–6 take under a minute.
+**Expected runtime.**
+- **REST, full run:** roughly 7,000–7,500 requests (about 7,000 of them are per-PR review calls), which is more than the 5,000/hour limit. Expect about **1.5–2 hours**, including one sleep of up to an hour while the rate limit resets.
+- **GraphQL, full run:** a few hundred requests. Expect **a few minutes**.
+- **Incremental run, either mode:** a few minutes.
+- Tasks 2–6 take under a minute.
 
 **Start over from scratch:** delete `data/` and `packages.duckdb`.
 
@@ -56,7 +61,7 @@ Generated and gitignored: `data/` (landed JSON), `packages.duckdb`, `logs/` (one
 
 | # | Task | What it does |
 |---|------|--------------|
-| 1 | `1-extract-github` | Pulls commits, pull requests, PR reviews, and releases for all three repos into `data/raw/`. Repos are fetched concurrently by the helper task `extract-repo`. |
+| 1 | `1-extract-github` | Pulls commits, pull requests, PR reviews, and releases for all three repos into `data/raw/`. Repos are fetched concurrently by the helper task `extract-repo`. PRs and reviews come from REST by default, or from GraphQL with `--graphql`. |
 | 2 | `2-load-duckdb` | Loads every landed page into `raw_*` tables (one row per record), upserting on `(repo, id)`. Then updates `_load_state` and writes `data/raw/_LOADED`. |
 | 3 | `3-dbt-build` | Runs `dbt build`: 4 staging models, 2 fact models, 2 marts, and 41 tests. Any failure fails the flow. |
 | 4 | `4-validate-data` | Python only. Reconciles files → raw → staging, checks every complete month has commits, flags outliers, prints descriptive stats. |
@@ -244,5 +249,25 @@ Each dot is one repo-month:
 |---|---|---|
 | Concurrent fetching | ✅ | `extract_github` in `main.py` submits one `extract-repo` task per repo (`.submit`, run in Prefect's thread pool). All three share one `GitHubSession`, so the single `RateLimiter` in `pipeline/api_client.py` keeps total usage under the quota. |
 | API odometer | ✅ | `Odometer` in `pipeline/api_client.py` counts every HTTP request, including retries, per repo and endpoint. The total is logged at the end of Task 1 and by the flow (`API odometer: N GitHub requests this flow run`). **📋 your count:** ____ |
-| Scheduled deployment | ⏳ code ready | `python main.py deploy` registers a monthly deployment (the 28th) that uses the Secret block `cku5zp-pat`. To finish, create the block and trigger one run from the Prefect UI, then fill in `DEPLOYMENTS.md`. |
-| GraphQL ingestion | ✗ not attempted | |
+| GraphQL ingestion | ✅ | `python main.py --graphql` (details below) |
+| Scheduled deployment | ✅ | `python main.py deploy`, on the 28th of each month; see [DEPLOYMENTS.md](DEPLOYMENTS.md) |
+
+### GraphQL ingestion
+
+With `--graphql` (flow parameter `ingest="graphql"`), Task 1 fetches pull requests **and their reviews** with one GraphQL query per 50 PRs, instead of one REST page per 100 PRs plus one REST call per PR. Commits and releases stay on REST.
+
+- **Query:** `PR_QUERY` in `pipeline/extract.py`. It asks for `pullRequests(first: 50, after: $cursor, orderBy: UPDATED_AT DESC)`, and for each PR its number, state, timestamps, author, and `reviews(first: 100)`.
+- **Cursor pagination:** follows `pageInfo.endCursor` while `hasNextPage` is true. It stops early once a page's last PR was updated before the cutoff (window start, or the watermark on incremental runs).
+- **Point budget:** every query also requests `rateLimit { cost remaining resetAt }`. A separate GraphQL `RateLimiter` (GraphQL has its own 5,000-point hourly budget) is updated from that field and sleeps until `resetAt` when the budget runs low. A `RATE_LIMITED` GraphQL error also sleeps until reset. Other GraphQL errors, such as server-side timeouts, back off and retry. Points used are logged.
+- **Landing and resume:** one file per response at `data/raw/<repo>/graphql_pulls/page_0001.json`, holding the unmodified response `data`, the `cursor` it was requested with, and `next_cursor`. Resume walks these pages the same way REST resume walks `next_url`.
+- **Same raw tables:** Task 2 turns each GraphQL PR node into a REST-shaped record (`created_at`, `user.login`, …) and each review into a record keyed by `databaseId`, which is the same id REST uses. Both sources upsert into `raw_pull_requests` and `raw_pr_reviews`, so dbt and everything downstream is unchanged. Bots are recognized by `author.__typename = 'Bot'`, because GraphQL logins lack the `[bot]` suffix.
+- **Edge case:** a PR with more than 100 reviews has its reviews fetched with REST instead, so nothing is cut off.
+- **Check:** in testing, REST and GraphQL runs on the same data produced identical `fct_pull_requests`, `stg_pr_reviews`, and PR/review metrics.
+
+**📋 paste from your runs — REST vs. GraphQL** (the `Extract finished (… mode, full run): N requests in M min` line from `logs/task1_extract.log`). For the GraphQL number, start from scratch (delete `data/` and `packages.duckdb`) and run `python main.py --graphql`.
+
+| Ingestion | Run | Requests | Extract runtime |
+|---|---|---:|---:|
+| REST | full | | |
+| GraphQL | full | | |
+| REST or GraphQL | incremental | | |
