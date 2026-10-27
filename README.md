@@ -9,7 +9,7 @@ The original assignment text is in [ASSIGNMENT.md](ASSIGNMENT.md); the submissio
 
 ## Setup and run
 
-Requires Python 3.12+ and a GitHub personal access token (no scopes needed for public repos).
+Requires Python 3.11 or newer (developed and run on 3.13) and a GitHub personal access token (no scopes needed for public repos).
 
 ```bash
 python3 -m venv .venv
@@ -27,7 +27,7 @@ python main.py --graphql                # GraphQL ingestion for pull requests + 
 If no environment variable is set, the flow falls back to a Prefect Secret block named `cku5zp-pat`.
 
 **Expected runtime.**
-- **REST, full run:** roughly 7,000–7,500 requests (about 7,000 of them are per-PR review calls), which is more than the 5,000/hour limit. Expect about **1.5–2 hours**, including one sleep of up to an hour while the rate limit resets.
+- **REST, full run:** about 7,000 requests (most of them per-PR review calls), more than the 5,000/hour limit. My run took **about 50 minutes** of extraction in total (about 2.5 minutes before the Ctrl-C, then 45.6 minutes resumed, including a 2.7-minute sleep for the rate-limit reset). Depending on where in the hourly window you start, the sleep can be up to an hour, so allow **up to about 1.5 hours**.
 - **GraphQL, full run:** a few hundred requests. Expect **a few minutes**.
 - **Incremental run, either mode:** a few minutes.
 - Tasks 2–6 take under a minute.
@@ -87,7 +87,7 @@ Each file holds `repo`, `endpoint`, `url`, `page`, `fetched_at`, the unmodified 
 
 **Primary rate limit** (`pipeline/api_client.py`, `RateLimiter`). Every response updates `X-RateLimit-Remaining` and `X-RateLimit-Reset`. Before each request, if only 25 requests remain, the limiter sleeps until the reset time plus 5 seconds. One limiter is shared by all concurrent threads, and it sleeps while holding its lock, so every thread pauses together.
 
-**Other HTTP errors** (`GitHubSession.get`):
+**Other HTTP errors** (`GitHubSession._request` in `pipeline/api_client.py`):
 - 403/429 secondary limits: honor `Retry-After`, or back off 60 s × attempt when there is none.
 - 403 with `Remaining: 0`: sleep until the reset time.
 - 5xx and network errors: exponential backoff.
@@ -308,7 +308,7 @@ Z-scores put hours, shares, and slopes on one scale. With only three repos, a z-
   - Backlog had only the stale-PR share, where scikit-learn is worst (32%).
   - With the trend metric, scikit-learn's open pile turns out to be growing no faster than plotly.py's (about +3.8% vs +3.5% per month), while dask's grows about 12% per month.
   - So scikit-learn's Backlog subscore rose from −1.35 to −0.34 and dask's fell from +0.29 to −0.56.
-  - The REST and GraphQL runs gave identical rankings before and after this change.
+  - Before this change, the REST and GraphQL runs gave identical rankings. The new ranking comes from an incremental run on top of the GraphQL load.
 
 ## Task 6 — Plots
 

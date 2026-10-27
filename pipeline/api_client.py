@@ -1,4 +1,4 @@
-"""GitHub REST client: shared rate limiter, error handling, and the API odometer.
+"""GitHub REST + GraphQL client: shared rate limiters, error handling, and the API odometer.
 
 One GitHubSession is shared by every concurrent extract task, so the rate
 limiter and the request counter see all traffic from the whole flow run.
