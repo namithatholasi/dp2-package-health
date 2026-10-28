@@ -60,6 +60,7 @@ from pipeline.config import PROJECT_DIR, REPOS
 # retry_unless_permanent = rule that says "don't retry errors that can't be fixed"
 from pipeline.api_client import STOP, get_session, retry_unless_permanent
 # TaskLogger = writes every message to Prefect AND to the task's own log file in logs/
+# WHY: the assignment requires each task to log through Prefect AND to its own file.
 from pipeline.logs import TaskLogger
 
 
@@ -77,6 +78,8 @@ from pipeline.logs import TaskLogger
 #      each time gives GitHub time to recover. A wrong token will always be wrong,
 #      so retrying it just wastes time. A retry is cheap because pages already
 #      saved to disk are skipped (it resumes, it doesn't start over).
+# WHY ONE TASK PER REPO: so the 3 repos can download at the same time, and if one
+#      fails, only that repo is retried - the other two aren't restarted.
 @task(
     name="extract-repo",
     retries=3,
@@ -109,6 +112,8 @@ def extract_github(ingest: str = "rest") -> dict:
     watermarks = extract.read_watermarks()
 
     # Write down which mode we're in (shows up in the log)
+    # WHY: the assignment asks for log proof of an interrupted run, its resumed run,
+    #      and full vs. incremental runs - these lines are that proof.
     log.info(f"Start mode -> {mode}")
     log.info(f"Ingestion mode -> {ingest.upper()} for pull requests and reviews")
     log.info(
@@ -134,9 +139,14 @@ def extract_github(ingest: str = "rest") -> dict:
     results = {repo: f.result() for repo, f in zip(REPOS, futures)}
 
     # STEP 6: Write down the ODOMETER: how many requests were made, per project.
+    # WHY: it's an extended-credit item, and it PROVES the savings:
+    #      6,544 requests (full REST) vs 15 (incremental) vs 263 (GraphQL).
     log.block("API odometer: requests this run by repo and endpoint", session.odometer.summary())
 
     # Work out how long it took and how long we napped for the rate limit, then log it.
+    # WHY: the README must report the runtime, and REST vs. GraphQL runtimes are compared
+    #      for the GraphQL extended item (45.6 min vs 4.3 min). The nap time shows the
+    #      rate limiter actually waited instead of going over GitHub's limit.
     # (This is the "Extract finished: 6544 requests in 45.6 min" line in the log.)
     minutes = (time.time() - started) / 60
     slept = (session.limiter.seconds_slept + session.gql_limiter.seconds_slept) / 60
@@ -165,6 +175,8 @@ def extract_github(ingest: str = "rest") -> dict:
 #      and count things twice. With upsert, loading twice gives the same result
 #      (IDEMPOTENT). load_all() loads twice on purpose and checks the counts match.
 #      Only after everything loads does it write the _LOADED file.
+#      WHY LAST: if loading crashed halfway, a missing _LOADED file tells the next run
+#      to KEEP the saved pages instead of deleting files not yet in the database.
 @task(name="2-load-duckdb")
 def load_duckdb() -> dict:
     log = TaskLogger("task2_load")   # log to Prefect + logs/task2_load.log
@@ -189,6 +201,8 @@ def dbt_build() -> int:
     # Run "dbt build" as a SEPARATE PROGRAM (like typing it in the terminal yourself).
     #   "build" = run all 8 SQL models (clean + summary tables) AND all 41 tests
     #   --log-path = save dbt's own log in logs/dbt/
+    #                (WHY: the assignment says dbt's own log must be saved too)
+    #   --no-use-colors = plain text output (WHY: color codes look like garbage in log files)
     #   capture_output=True = catch everything dbt prints so we can log it
     # WHY A SEPARATE PROGRAM: the database file can only be written by ONE program at a
     #   time. When dbt ran inside this Python program, it kept the database open, and
@@ -203,6 +217,8 @@ def dbt_build() -> int:
     log.block("dbt build output:", proc.stdout.strip() + ("\n" + proc.stderr.strip() if proc.stderr.strip() else ""))
 
     # Read dbt's "report card" (run_results.json) and list anything that did NOT pass
+    # WHY: so the log names EACH model and test with pass/fail - the assignment wants the
+    #      test results (including my 2 custom tests) printed to screen and to the log.
     results_file = PROJECT_DIR / "target" / "run_results.json"
     results = json.loads(results_file.read_text())["results"] if results_file.exists() else []
     failed = [r for r in results if r["status"] not in ("success", "pass")]
@@ -309,12 +325,21 @@ def make_plots() -> list:
 # =============================================================================
 # THE FLOW (the "manager" that runs the 6 tasks in order)
 # =============================================================================
-# @flow marks this as the ONE main Prefect flow. Its name starts with my
-# computing ID (cku5zp), as required, so staff can find my runs on the server.
+# @flow marks this as the ONE main Prefect flow (the assignment requires exactly one).
+# Its name starts with my computing ID (cku5zp).
+#   WHY: the professor required it, so staff can find my runs on the shared server.
+# log_prints=True -> anything print()-ed also shows up in Prefect's logs.
+#   WHY: so the final odometer count and ranking appear in the Prefect UI, not just my terminal.
 @flow(name="cku5zp-package-health-flow", log_prints=True)
 def package_health_flow(ingest: str = "rest") -> dict:
     """ingest = "rest" (default) or "graphql": how pull requests and reviews are fetched."""
+    # The `ingest` setting picks how PRs + reviews are downloaded: "rest" or "graphql".
+    # WHY A SETTING: one flow can do both, so I could compare REST vs. GraphQL
+    #      (required for the GraphQL extended item). REST is the default because the core
+    #      assignment is written around the REST endpoints; GraphQL is the bonus.
     # Safety check: the download method must be "rest" or "graphql"
+    # WHY: a typo like "grapql" should stop immediately with a clear message,
+    #      not quietly run the wrong way.
     if ingest not in ("rest", "graphql"):
         raise ValueError(f"ingest must be 'rest' or 'graphql', got {ingest!r}")
 
@@ -399,8 +424,10 @@ def _on_ctrl_c(signum, frame):
     safe. If Prefect's shutdown hangs, a watchdog exits the process after 15 seconds.
     """
     STOP.set()   # raise the shared "stop" flag -> all 3 downloads stop right away
-    signal.signal(signal.SIGINT, signal.default_int_handler)   # a 2nd Ctrl-C works normally
+    # Put Ctrl-C back to normal. WHY: if you press Ctrl-C a 2nd time, it works the usual way.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     # Safety net: if the program still hasn't quit after 15 seconds, force-quit it
+    # WHY: in testing, Prefect's own shutdown sometimes hung; this guarantees Ctrl-C works.
     watchdog = threading.Timer(15, lambda: (print("Interrupted; exiting.", flush=True), os._exit(130)))
     watchdog.daemon = True
     watchdog.start()
