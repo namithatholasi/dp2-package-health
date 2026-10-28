@@ -259,6 +259,27 @@ def validate_data() -> dict:
 #     and would win just for its size
 #   - responsiveness counts most: slow reviews are the first sign a project is dying
 #   - releases count least: release timing is mostly a project's own policy choice
+#
+# THE 12 METRICS (full explanations next to the METRICS list in pipeline/scoring.py)
+#   1. RESPONSIVENESS (25%) - "Does anyone answer contributors?"
+#        - median hours to first review ............ lower is better
+#        - % of PRs reviewed within 7 days ......... higher is better
+#        - % of merged PRs with an approval ........ higher is better
+#   2. THROUGHPUT (20%) - "Does work get accepted?"
+#        - merge rate (accepted / finished PRs) .... higher is better
+#        - median hours to merge ................... lower is better
+#   3. BACKLOG (15%) - "Are PRs piling up?"
+#        - % of open PRs stale for 180+ days ....... lower is better
+#        - growth of open PRs, last 12 months ...... lower is better
+#   4. ACTIVITY TREND (15%) - "Growing or shrinking?"
+#        - commit trend (% per month) .............. higher is better
+#   5. CONTRIBUTOR BASE (15%) - "Does it depend on a few people?"
+#        - contributor trend (% per month) ......... higher is better
+#        - share of work by the top 5 authors ...... lower is better
+#   6. RELEASE CADENCE (10%) - "Do users get new versions?"
+#        - releases per year ....................... higher is better
+#        - how irregular the release gaps are ...... lower is better
+# RESULT: scikit-learn #1, plotly.py #2, dask #3
 @task(name="5-score-health")
 def score_health() -> list:
     log = TaskLogger("task5_score")   # log to Prefect + logs/task5_score.log
